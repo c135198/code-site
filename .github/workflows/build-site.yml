@@ -25,7 +25,12 @@ jobs:
         run: |
           mkdir -p site
           python3 << 'PYEOF'
-          import os, json, datetime, html
+          import os, json, datetime, hashlib
+
+          # ============ 访问密码设置 ============
+          # 把下面引号里的内容换成你想要的密码（明文写在这里即可）
+          ACCESS_PASSWORD = "135198"
+          # =====================================
 
           files = []
           for root, _, names in os.walk('.'):
@@ -47,8 +52,9 @@ jobs:
                    'lines': f['lines'], 'size': f['size'],
                    'time': datetime.datetime.fromtimestamp(f['mtime']).strftime('%Y-%m-%d %H:%M')} for f in files]
 
-          # 内联数据：转义 </ 防止提前闭合 script
           data_json = json.dumps(data, ensure_ascii=False).replace('</', '<\\/')
+          # 密码做哈希，网页里只存哈希值，不存明文
+          pwd_hash = hashlib.sha256(ACCESS_PASSWORD.encode('utf-8')).hexdigest()
 
           page = '''<!DOCTYPE html>
           <html lang="zh"><head><meta charset="utf-8">
@@ -69,15 +75,88 @@ jobs:
           .back{color:#58a6ff;cursor:pointer;font-size:14px;margin-bottom:10px;display:inline-block}
           .copy{background:#21262d;border:1px solid #30363d;color:#e6edf3;padding:6px 14px;border-radius:6px;font-size:13px;cursor:pointer;margin-bottom:10px}
           .empty{padding:40px;text-align:center;color:#8b949e}
+          /* 登录页 */
+          #lock{display:flex;flex-direction:column;justify-content:center;align-items:center;height:100vh;padding:20px}
+          #lock .box{width:100%;max-width:320px;text-align:center}
+          #lock .ico{font-size:48px;margin-bottom:12px}
+          #lock h2{font-size:20px;margin-bottom:8px}
+          #lock p{color:#8b949e;font-size:13px;margin-bottom:20px}
+          #pwd{width:100%;padding:12px 14px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:15px;text-align:center;margin-bottom:12px}
+          #loginBtn{width:100%;padding:11px;border-radius:8px;border:none;background:#238636;color:#fff;font-size:15px;cursor:pointer}
+          #loginBtn:hover{background:#2ea043}
+          #err{color:#f85149;font-size:13px;margin-top:12px;min-height:18px}
+          #app{display:none}
+          .logout{float:right;color:#8b949e;font-size:12px;cursor:pointer}
           </style></head><body>
-          <header><h1>🐍 我的Python代码</h1><input id="q" placeholder="🔍 搜索文件名..."></header>
+
+          <!-- 登录锁屏 -->
+          <div id="lock">
+            <div class="box">
+              <div class="ico">🔒</div>
+              <h2>我的Python代码</h2>
+              <p>请输入访问密码</p>
+              <input id="pwd" type="password" placeholder="访问密码" autocomplete="current-password">
+              <button id="loginBtn" onclick="tryLogin()">进入</button>
+              <div id="err"></div>
+            </div>
+          </div>
+
+          <!-- 主体内容 -->
+          <div id="app">
+          <header><h1>🐍 我的Python代码 <span class="logout" onclick="logout()">退出</span></h1><input id="q" placeholder="🔍 搜索文件名..."></header>
           <div class="list" id="list"></div>
           <div id="view"><span class="back" onclick="back()">← 返回列表</span>
           <button class="copy" onclick="cp()">📋 复制代码</button>
           <h3 id="vt" style="margin-bottom:10px;word-break:break-all"></h3>
           <pre><code id="vc"></code></pre></div>
+          </div>
+
           <script>
           var FILES = __DATA__;
+          var PWD_HASH = "__PWD_HASH__";
+          var TOKEN = "codesite_" + PWD_HASH;  // 登录令牌
+
+          function sha256(s){
+            var enc = new TextEncoder();
+            return crypto.subtle.digest('SHA-256', enc.encode(s)).then(function(buf){
+              return Array.prototype.map.call(new Uint8Array(buf), function(x){return ('00'+x.toString(16)).slice(-2);}).join('');
+            });
+          }
+
+          function tryLogin(){
+            var v = document.getElementById('pwd').value;
+            sha256(v).then(function(h){
+              if(h === PWD_HASH){
+                sessionStorage.setItem('authed', TOKEN);
+                unlock();
+              }else{
+                document.getElementById('err').textContent = '密码错误';
+              }
+            });
+          }
+
+          function logout(){
+            sessionStorage.removeItem('authed');
+            document.getElementById('lock').style.display='flex';
+            document.getElementById('app').style.display='none';
+            document.getElementById('pwd').value='';
+          }
+
+          function unlock(){
+            document.getElementById('lock').style.display='none';
+            document.getElementById('app').style.display='block';
+            render();
+          }
+
+          document.getElementById('pwd').addEventListener('keydown', function(e){ if(e.key==='Enter') tryLogin(); });
+
+          // 启动时检查是否已登录
+          if(sessionStorage.getItem('authed') === TOKEN){
+            unlock();
+          }else{
+            document.getElementById('lock').style.display='flex';
+          }
+
           var cur = '';
           function render(kw){
             kw = kw || '';
@@ -109,14 +188,13 @@ jobs:
             var b=document.querySelector('.copy'); b.textContent='✅ 已复制'; setTimeout(function(){b.textContent='📋 复制代码';},1500);
           }
           document.getElementById('q').oninput = function(e){ render(e.target.value); };
-          render();
           </script>
           </body></html>'''
 
-          page = page.replace('__DATA__', data_json)
+          page = page.replace('__DATA__', data_json).replace('__PWD_HASH__', pwd_hash)
           with open('site/index.html', 'w', encoding='utf-8') as w:
               w.write(page)
-          print('生成完成，共', len(files), '个py文件')
+          print('生成完成，共', len(files), '个py文件，已启用访问密码')
           PYEOF
 
       - uses: actions/upload-pages-artifact@v3
