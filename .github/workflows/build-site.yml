@@ -1,0 +1,134 @@
+name: 构建代码浏览网页
+
+on:
+  push:
+    branches: [main, master]
+    paths: ['**.py', '.github/workflows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成静态网页
+        run: |
+          mkdir -p site
+          python3 << 'PYEOF'
+          import os, json, datetime, html
+
+          files = []
+          for root, _, names in os.walk('.'):
+              if '.git' in root or os.sep + 'site' in root:
+                  continue
+              for n in names:
+                  if n.endswith('.py'):
+                      p = os.path.relpath(os.path.join(root, n), '.').replace('\\', '/')
+                      try:
+                          code = open(p, encoding='utf-8').read()
+                          mt = os.path.getmtime(p)
+                      except Exception:
+                          continue
+                      files.append({'name': n, 'path': p, 'code': code, 'mtime': mt,
+                                    'lines': code.count('\n') + 1,
+                                    'size': os.path.getsize(p)})
+          files.sort(key=lambda x: x['mtime'], reverse=True)
+          data = [{'name': f['name'], 'path': f['path'], 'code': f['code'],
+                   'lines': f['lines'], 'size': f['size'],
+                   'time': datetime.datetime.fromtimestamp(f['mtime']).strftime('%Y-%m-%d %H:%M')} for f in files]
+
+          # 内联数据：转义 </ 防止提前闭合 script
+          data_json = json.dumps(data, ensure_ascii=False).replace('</', '<\\/')
+
+          page = '''<!DOCTYPE html>
+          <html lang="zh"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>我的Python代码</title>
+          <style>
+          *{margin:0;padding:0;box-sizing:border-box}
+          body{background:#0d1117;color:#e6edf3;font-family:-apple-system,"Microsoft YaHei",sans-serif}
+          header{padding:16px;background:#161b22;position:sticky;top:0;border-bottom:1px solid #30363d}
+          h1{font-size:18px;margin-bottom:10px}
+          #q{width:100%;padding:10px 14px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:15px}
+          .list{padding:12px}
+          .card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;margin-bottom:10px;cursor:pointer}
+          .card h3{font-size:15px;color:#58a6ff;margin-bottom:6px;word-break:break-all}
+          .meta{font-size:12px;color:#8b949e}
+          #view{padding:12px;display:none}
+          #view pre{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;overflow-x:auto;font-size:13px;line-height:1.5;white-space:pre}
+          .back{color:#58a6ff;cursor:pointer;font-size:14px;margin-bottom:10px;display:inline-block}
+          .copy{background:#21262d;border:1px solid #30363d;color:#e6edf3;padding:6px 14px;border-radius:6px;font-size:13px;cursor:pointer;margin-bottom:10px}
+          .empty{padding:40px;text-align:center;color:#8b949e}
+          </style></head><body>
+          <header><h1>🐍 我的Python代码</h1><input id="q" placeholder="🔍 搜索文件名..."></header>
+          <div class="list" id="list"></div>
+          <div id="view"><span class="back" onclick="back()">← 返回列表</span>
+          <button class="copy" onclick="cp()">📋 复制代码</button>
+          <h3 id="vt" style="margin-bottom:10px;word-break:break-all"></h3>
+          <pre><code id="vc"></code></pre></div>
+          <script>
+          var FILES = __DATA__;
+          var cur = '';
+          function render(kw){
+            kw = kw || '';
+            var l = document.getElementById('list');
+            if(typeof FILES === 'undefined' || !FILES.length){ l.innerHTML = '<div class="empty">暂无 Python 文件</div>'; return; }
+            var arr = FILES.filter(function(f){ return f.name.toLowerCase().indexOf(kw.toLowerCase()) >= 0; });
+            window._f = arr;
+            if(!arr.length){ l.innerHTML = '<div class="empty">没有匹配的文件</div>'; return; }
+            l.innerHTML = arr.map(function(f,i){
+              return '<div class="card" onclick="show('+i+')"><h3>'+f.name+'</h3><div class="meta">'+f.time+' · '+f.lines+'行 · '+f.size+'B<br>'+f.path+'</div></div>';
+            }).join('');
+          }
+          function show(i){
+            var f = window._f[i]; if(!f) return; cur = f.code;
+            document.getElementById('list').style.display='none';
+            document.querySelector('header').style.display='none';
+            document.getElementById('view').style.display='block';
+            document.getElementById('vt').textContent = f.name;
+            document.getElementById('vc').textContent = f.code;
+            window.scrollTo(0,0);
+          }
+          function back(){
+            document.getElementById('view').style.display='none';
+            document.getElementById('list').style.display='block';
+            document.querySelector('header').style.display='block';
+          }
+          function cp(){
+            if(navigator.clipboard){ navigator.clipboard.writeText(cur); }
+            var b=document.querySelector('.copy'); b.textContent='✅ 已复制'; setTimeout(function(){b.textContent='📋 复制代码';},1500);
+          }
+          document.getElementById('q').oninput = function(e){ render(e.target.value); };
+          render();
+          </script>
+          </body></html>'''
+
+          page = page.replace('__DATA__', data_json)
+          with open('site/index.html', 'w', encoding='utf-8') as w:
+              w.write(page)
+          print('生成完成，共', len(files), '个py文件')
+          PYEOF
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
